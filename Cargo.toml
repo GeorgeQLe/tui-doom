@@ -1,0 +1,15 @@
+[package]
+name = "tui-doom"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = ["audio"]
+audio = ["rodio"]
+
+[dependencies]
+crossterm = "0.28"
+rodio = { version = "0.19", default-features = false, optional = true }
+
+[profile.release]
+opt-level = 3
