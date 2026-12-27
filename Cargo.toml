@@ -2,6 +2,9 @@
 name = "tui-doom"
 version = "0.1.0"
 edition = "2021"
+description = "A Doom-style first-person shooter for the terminal"
+repository = "https://github.com/GeorgeQLe/tui-doom"
+readme = "README.md"
 
 [features]
 default = ["audio"]
