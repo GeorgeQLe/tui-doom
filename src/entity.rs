@@ -32,6 +32,7 @@ pub struct Enemy {
     pub enemy_type: EnemyType,
     pub state: EnemyState,
     pub health: i32,
+    pub max_health: i32,
     pub speed: f64,
     pub timer: f64,
     pub sprite_id: usize,
@@ -94,12 +95,14 @@ impl Enemy {
                 EnemyType::LostSoul => (60, 4.0, 8.0, 14.0, 15, 28, 29),
                 EnemyType::Cyberdemon => (1000, 0.8, 16.0, 20.0, 50, 30, 31),
             };
+        let health = (health as f64 * hp_mult) as i32;
         Enemy {
             x,
             y,
             enemy_type,
             state: EnemyState::Idle,
-            health: (health as f64 * hp_mult) as i32,
+            health,
+            max_health: health,
             speed,
             timer: 0.0,
             sprite_id,
@@ -216,12 +219,14 @@ pub fn update_enemies(
         let dist = (dx * dx + dy * dy).sqrt();
         let has_los = has_line_of_sight(enemy.x, enemy.y, player.x, player.y, map, doors);
 
-        // Cyberdemon phase transitions based on HP percentage (thresholds relative to base 1000)
+        // Cyberdemon phase transitions based on the share of its starting health,
+        // which depends on the difficulty
         if enemy.enemy_type == EnemyType::Cyberdemon {
             // >66% = phase 0, 33-66% = phase 1, <33% = phase 2
-            if enemy.health > 660 {
+            let health = enemy.health as f64 / enemy.max_health as f64;
+            if health > 0.66 {
                 enemy.phase = 0;
-            } else if enemy.health > 330 {
+            } else if health > 0.33 {
                 enemy.phase = 1;
                 enemy.speed = 1.5;
             } else {
@@ -710,4 +715,29 @@ pub fn spawn_items(spawns: &[(f64, f64, u8)]) -> Vec<Item> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cyberdemon_phase_follows_share_of_health() {
+        let map = Map::level_1();
+        let doors = DoorManager::init(&map);
+        let (px, py) = map.spawn_pos();
+        let mut player = Player::new(px, py, 1.0, 0.0);
+        for hp_mult in [0.5, 1.0, 1.5] {
+            for (percent, phase) in [(100, 0), (70, 0), (60, 1), (40, 1), (30, 2)] {
+                let mut boss = Enemy::new(px, py, EnemyType::Cyberdemon, hp_mult);
+                boss.health = boss.health * percent / 100;
+                let mut enemies = vec![boss];
+                update_enemies(&mut enemies, &mut player, &map, &doors, 0.0, 1.0);
+                assert_eq!(
+                    enemies[0].phase, phase,
+                    "{percent}% health at {hp_mult}x difficulty"
+                );
+            }
+        }
+    }
 }
