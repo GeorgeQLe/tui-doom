@@ -12,7 +12,7 @@ Seven levels, seven enemy types, six weapons, three difficulties, keys, doors, s
 - A terminal with 24-bit color, such as Ghostty, kitty, WezTerm, Alacritty or iTerm2. Apple's Terminal app supports it only on recent macOS versions.
 - On Linux, the ALSA headers for sound: `sudo apt install libasound2-dev pkg-config`
 
-It builds on macOS. Linux and Windows are untested.
+Release builds have been checked on Linux with and without sound, and on macOS without sound. Windows is untested.
 
 ## Install and play
 
