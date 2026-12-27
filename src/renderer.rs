@@ -18,6 +18,8 @@ pub struct ScreenBuffer {
     pixels: Vec<(u8, u8, u8)>,
     output: String,
     z_buffer: Vec<f64>,
+    /// Cells on the terminal now, as (top, bottom). Empty means unknown.
+    shown: Vec<((u8, u8, u8), (u8, u8, u8))>,
 }
 
 impl ScreenBuffer {
@@ -30,6 +32,7 @@ impl ScreenBuffer {
             pixels: vec![(0, 0, 0); width * height],
             output: String::with_capacity(width * height * 20),
             z_buffer: vec![f64::MAX; width],
+            shown: Vec::new(),
         }
     }
 
@@ -38,6 +41,7 @@ impl ScreenBuffer {
         self.height = (term_rows.max(3) - 1) * 2;
         self.pixels.resize(self.width * self.height, (0, 0, 0));
         self.z_buffer.resize(self.width, f64::MAX);
+        self.shown.clear();
     }
 
     pub fn z_buffer(&self) -> &[f64] {
@@ -306,42 +310,59 @@ impl ScreenBuffer {
     }
 
     pub fn flush(&mut self) {
+        self.encode_changes();
+        if self.output.is_empty() {
+            return;
+        }
+        let stdout = io::stdout();
+        let mut lock = stdout.lock();
+        let _ = lock.write_all(self.output.as_bytes());
+        let _ = lock.flush();
+    }
+
+    /// Write into `output` only the cells that differ from what is on screen.
+    fn encode_changes(&mut self) {
         self.output.clear();
-        let _ = write!(self.output, "\x1b[H");
-
         let rows = self.height / 2;
-        let mut last_fg = (255u8, 255u8, 255u8);
-        let mut last_bg = (255u8, 255u8, 255u8);
-        let mut first = true;
+        let cells = rows * self.width;
+        let full = self.shown.len() != cells;
+        if full {
+            self.shown.clear();
+            self.shown.resize(cells, ((0, 0, 0), (0, 0, 0)));
+        }
 
+        let mut colors = None;
         for row in 0..rows {
-            if row > 0 {
-                self.output.push('\n');
-            }
+            // Column the cursor is at in this row, if it is in this row.
+            let mut cursor = None;
             for col in 0..self.width {
                 let top = self.pixels[(row * 2) * self.width + col];
                 let bot = self.pixels[(row * 2 + 1) * self.width + col];
+                let cell = &mut self.shown[row * self.width + col];
+                if !full && *cell == (top, bot) {
+                    continue;
+                }
+                *cell = (top, bot);
 
-                if first || top != last_fg || bot != last_bg {
+                if cursor != Some(col) {
+                    let _ = write!(self.output, "\x1b[{};{}H", row + 1, col + 1);
+                }
+                if colors != Some((top, bot)) {
                     let _ = write!(
                         self.output,
                         "\x1b[38;2;{};{};{};48;2;{};{};{}m",
                         top.0, top.1, top.2, bot.0, bot.1, bot.2
                     );
-                    last_fg = top;
-                    last_bg = bot;
-                    first = false;
+                    colors = Some((top, bot));
                 }
                 self.output.push('\u{2580}');
+                cursor = Some(col + 1);
             }
         }
 
-        let _ = write!(self.output, "\x1b[0m");
-
-        let stdout = io::stdout();
-        let mut lock = stdout.lock();
-        let _ = lock.write_all(self.output.as_bytes());
-        let _ = lock.flush();
+        if !self.output.is_empty() {
+            self.output.push_str("\x1b[0m");
+        }
     }
 }
 
@@ -362,4 +383,86 @@ pub fn apply_fog(color: (u8, u8, u8), fog: f64) -> (u8, u8, u8) {
         (color.1 as f64 * fog) as u8,
         (color.2 as f64 * fog) as u8,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Draw `output` onto a cell grid the way a terminal does, without
+    /// resetting the column on a line feed.
+    fn draw(output: &str, grid: &mut [((u8, u8, u8), (u8, u8, u8))], width: usize) {
+        let (mut row, mut col) = (0, 0);
+        let mut colors = ((0, 0, 0), (0, 0, 0));
+        let mut chars = output.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\u{2580}' => {
+                    grid[row * width + col] = colors;
+                    col += 1;
+                }
+                '\x1b' => {
+                    assert_eq!(chars.next(), Some('['));
+                    let mut args = String::new();
+                    let end = loop {
+                        match chars.next().unwrap() {
+                            c @ ('H' | 'm') => break c,
+                            c => args.push(c),
+                        }
+                    };
+                    let n: Vec<usize> = args.split(';').map(|a| a.parse().unwrap()).collect();
+                    if end == 'H' {
+                        (row, col) = (n[0] - 1, n[1] - 1);
+                    } else if n.len() > 1 {
+                        let rgb = |i: usize| (n[i] as u8, n[i + 1] as u8, n[i + 2] as u8);
+                        colors = (rgb(2), rgb(7));
+                    }
+                }
+                other => panic!("unexpected {other:?} in output"),
+            }
+        }
+    }
+
+    fn cells(screen: &ScreenBuffer) -> Vec<((u8, u8, u8), (u8, u8, u8))> {
+        (0..screen.pixels.len())
+            .filter(|i| (i / screen.width) % 2 == 0)
+            .map(|i| (screen.pixels[i], screen.pixels[i + screen.width]))
+            .collect()
+    }
+
+    #[test]
+    fn terminal_shows_every_frame() {
+        let mut screen = ScreenBuffer::new(20, 9);
+        let mut grid = vec![((1, 1, 1), (1, 1, 1)); 20 * 8];
+        let mut seed = 1u32;
+        for _ in 0..200 {
+            for pixel in screen.pixels.iter_mut() {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                if seed >> 29 == 0 {
+                    *pixel = ((seed >> 8) as u8 & 3, 0, 9);
+                }
+            }
+            screen.encode_changes();
+            draw(&screen.output, &mut grid, 20);
+            assert!(grid == cells(&screen));
+        }
+    }
+
+    #[test]
+    fn unchanged_frame_writes_nothing() {
+        let mut screen = ScreenBuffer::new(20, 9);
+        screen.encode_changes();
+        assert!(!screen.output.is_empty(), "the first frame draws every cell");
+        screen.encode_changes();
+        assert!(screen.output.is_empty());
+    }
+
+    #[test]
+    fn resize_redraws_everything() {
+        let mut screen = ScreenBuffer::new(20, 9);
+        screen.encode_changes();
+        screen.resize(20, 9);
+        screen.encode_changes();
+        assert_eq!(screen.output.matches('\u{2580}').count(), 20 * 8);
+    }
 }
